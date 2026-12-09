@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 StatusCallback = Callable[[ITSStatus], None]
+EnergyCallback = Callable[[bytes, bool], None]
 ConnectedCallback = Callable[[bool], None]
 CertificateProvider = Callable[[], Awaitable[AppCert]]
 
@@ -102,6 +103,28 @@ def _topic_log_labels(topic: str) -> tuple[str, str]:
     if channel not in {"dev", "will", "hbt"}:
         channel = "other"
     return "regional", channel
+
+
+
+def decode_push_energy_payload(payload: str) -> bytes | None:
+    """Extract a validated ATW MQTT subtype-0x04 energy body."""
+    try:
+        message = json.loads(payload)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(message, dict) or message.get("messageType") not in (None, "status"):
+        return None
+    data = message.get("data")
+    command_hex = data.get("commandHex") if isinstance(data, dict) else None
+    if not isinstance(command_hex, str) or not _HEX_FRAME.fullmatch(command_hex):
+        return None
+    try:
+        subtype, body = extract_c3_body(parse_hex_response(command_hex))
+    except (ValueError, IndexError):
+        return None
+    if subtype != 0x04 or len(body) < 11:
+        return None
+    return bytes(body)
 
 
 def decode_push_payload(payload: str) -> ITSStatus | None:
@@ -153,6 +176,7 @@ class ILetComfortPushClient:
         appliance_code: str,
         on_status: StatusCallback,
         on_connected_change: ConnectedCallback,
+        on_energy: EnergyCallback | None = None,
         get_certificate: CertificateProvider | None = None,
     ) -> None:
         self._hass = hass
@@ -160,6 +184,7 @@ class ILetComfortPushClient:
         self._region = region
         self._appliance_code = appliance_code
         self._on_status = on_status
+        self._on_energy = on_energy
         self._on_connected_change = on_connected_change
         self._get_certificate = get_certificate or self._async_create_certificate
         self._mqtt: mqtt.Client | None = None
@@ -437,6 +462,17 @@ class ILetComfortPushClient:
                 channel,
             )
             self._on_status(status)
+            return
+
+        energy_body = decode_push_energy_payload(payload)
+        if energy_body is not None and self._on_energy is not None:
+            _LOGGER.debug(
+                "MQTT decoded ATW 0x04 energy push received (topic_family=%s, channel=%s, body_len=%d)",
+                topic_family,
+                channel,
+                len(energy_body),
+            )
+            self._on_energy(energy_body, bool(getattr(msg, "retain", False)))
             return
 
         # The phone app may publish control frames on the same scoped topic.

@@ -290,6 +290,7 @@ class ITSStatus:
     pressure_l: int | None = 0
     comp_frq: int | None = 0
     total_kwh: int | None = 0
+    total_thermal_kwh: int | None = None
     comp_total_run_hours: int | None = 0
     fan_total_run_hours: int | None = 0
     # KJRH-120L dual variant's separate DHW target (status body[15], issue #5).

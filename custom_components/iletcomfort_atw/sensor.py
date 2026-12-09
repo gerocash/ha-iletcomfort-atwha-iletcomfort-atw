@@ -135,6 +135,14 @@ SENSOR_DESCRIPTIONS: tuple[ILetComfortSensorDescription, ...] = (
         value_fn=_st("total_kwh"),
     ),
     ILetComfortSensorDescription(
+        key="total_thermal_energy",
+        name="Total Thermal Energy",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_st("total_thermal_kwh"),
+    ),
+    ILetComfortSensorDescription(
         key="comp_run_hours",
         name="Compressor Run Hours",
         native_unit_of_measurement=UnitOfTime.HOURS,

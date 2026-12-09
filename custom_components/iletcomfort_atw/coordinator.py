@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import logging
 import time
 from collections.abc import Callable
@@ -446,6 +447,7 @@ class ILetComfortCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             region=self._region,
             appliance_code=self.appliance_code,
             on_status=self._push_status_threadsafe,
+            on_energy=self._push_energy_threadsafe,
             on_connected_change=self._push_connected_threadsafe,
             get_certificate=self._async_get_push_certificate,
         )
@@ -489,6 +491,59 @@ class ILetComfortCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _push_status_threadsafe(self, status: ITSStatus) -> None:
         """Marshal a status push from paho's thread onto the event loop."""
         self.hass.loop.call_soon_threadsafe(self._apply_push_status, status)
+
+    def _push_energy_threadsafe(self, body: bytes, retained: bool) -> None:
+        """Marshal an unsolicited ATW 0x04 energy frame from paho's thread."""
+        self.hass.loop.call_soon_threadsafe(self._apply_push_energy, body, retained)
+
+    def _apply_push_energy(self, body: bytes, retained: bool = False) -> None:
+        """Overlay validated ATW 0x04 counters and telemetry onto the snapshot.
+
+        Retained MQTT frames may be older than the current live counters. A
+        retained counter is therefore accepted only when it does not decrease
+        the value already in Home Assistant. Invalid/sentinel fields are ignored.
+        """
+        if self.data is None or self.sn8 != "171H120F":
+            return
+        if len(body) < 11 or body[0] != 0x04:
+            return
+
+        status = self.data.get("status")
+        sensors = self.data.get("sensors")
+        if status is None:
+            return
+
+        status_updates: dict[str, Any] = {}
+        counters = (
+            ("total_kwh", int.from_bytes(body[2:6], "big")),
+            ("total_thermal_kwh", int.from_bytes(body[6:10], "big")),
+        )
+        for field, value in counters:
+            if value <= 0 or value >= 0xFFFFFFFF:
+                continue
+            current = getattr(status, field, None)
+            if retained and current is not None and value < current:
+                continue
+            status_updates[field] = value
+
+        flags = body[1]
+        status_updates["ibh_running"] = bool(flags & 0x10)
+        status = replace(status, **status_updates)
+
+        sensor_updates: dict[str, Any] = {}
+        # C3EnergyBody body[10] is signed outdoor temperature; 0x7F means absent.
+        if sensors is not None and body[10] != 0x7F:
+            raw_outdoor = body[10]
+            sensor_updates["t4_temp"] = float(
+                raw_outdoor - 256 if raw_outdoor > 127 else raw_outdoor
+            )
+        # The ODU voltage byte is present only in longer 0x04 variants.
+        if sensors is not None and len(body) > 156 and 0 < body[156] < 0xFF:
+            sensor_updates["odu_voltage"] = body[156]
+        if sensors is not None and sensor_updates:
+            sensors = replace(sensors, **sensor_updates)
+
+        self.async_set_updated_data({"status": status, "sensors": sensors})
 
     def _push_connected_threadsafe(self, connected: bool) -> None:
         self.hass.loop.call_soon_threadsafe(self._apply_push_connected, connected)
